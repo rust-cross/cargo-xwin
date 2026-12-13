@@ -3,7 +3,7 @@
 // Dual-licensed under Apache-2.0 OR MIT; see `LICENSE-APACHE` and `LICENSE-MIT` in this directory.
 // Modified for `cargo-xwin`: removed the copy/map/winsysroot/MS-arch-notation options; versioned
 // and title-case SDK links are created once in `finalize_sdk_links`; include scanning no longer
-// uses `regex`.
+// uses `regex`; added `DirectML.lib`, `PathCch.lib` and `Ip2string.h` casing aliases.
 
 use super::{
     Arch, Ctx, Error, Path, PathBuf, PayloadKind, Variant, WorkItem, symlink,
@@ -424,6 +424,8 @@ pub(crate) fn splat(
                                         "mstcpip.h" => Some("Mstcpip.h"),
                                         // https://github.com/ponylang/ponyc/blob/8d41d6650b48b9733cd675df199588e6fccc6346/src/common/platform.h#L191
                                         "basetsd.h" => Some("BaseTsd.h"),
+                                        // https://github.com/Jake-Shadle/xwin/issues/153
+                                        "ip2string.h" => Some("Ip2string.h"),
                                         _ => None,
                                     } {
                                         tar.pop();
@@ -456,6 +458,10 @@ pub(crate) fn splat(
                                 if let Some(additional_name) = match fname_str {
                                     "kernel32.Lib" => Some("Kernel32.lib"),
                                     "iphlpapi.lib" => Some("Iphlpapi.lib"),
+                                    // Linked by onnxruntime, eg via the `ort` crate:
+                                    // https://github.com/Jake-Shadle/xwin/issues/145
+                                    "directml.lib" => Some("DirectML.lib"),
+                                    "pathcch.lib" => Some("PathCch.lib"),
                                     _ => None,
                                 } {
                                     tar.pop();

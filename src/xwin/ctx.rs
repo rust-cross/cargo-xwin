@@ -3,7 +3,7 @@
 // Dual-licensed under Apache-2.0 OR MIT; see `LICENSE-APACHE` and `LICENSE-MIT` in this directory.
 // Modified for `cargo-xwin`: removed the temp-dir, unpack-marker and non-splat operations; buffers
 // use `Arc<[u8]>` instead of `bytes`; the retry count comes from `--xwin-http-retries`; SDK links
-// are created after all payloads are splatted.
+// are created after all payloads are splatted; spaces in payload URLs are percent-encoded.
 
 use super::{
     Path, PathBuf, PayloadKind, SplatConfig, WorkItem, download,
@@ -73,6 +73,9 @@ impl Ctx {
         P: AsRef<Path> + std::fmt::Debug,
     {
         let cache_path = self.work_dir.join("dl").join(path.as_ref());
+        // Some manifest payload URLs contain raw spaces, which aren't valid in a URI
+        // https://github.com/Jake-Shadle/xwin/issues/188
+        let url = url.as_ref().replace(' ', "%20");
 
         if cache_path.exists() {
             tracing::debug!("verifying existing cached dl file");
@@ -140,7 +143,7 @@ impl Ctx {
          -> Result<Vec<u8>, DownloadError> {
             let res = self
                 .client
-                .get(url.as_ref())
+                .get(url.as_str())
                 .call()
                 .map_err(DownloadError::Ureq)?;
 
@@ -153,7 +156,7 @@ impl Ctx {
             if body.capacity() > 0 {
                 if body.capacity() as u64 != content_length {
                     tracing::warn!(
-                        url = url.as_ref(),
+                        url = url.as_str(),
                         "a previous HTTP GET had a content-length of {}, but we now received a content-length of {content_length}",
                         body.capacity()
                     );
@@ -221,25 +224,25 @@ impl Ctx {
 
                     if tries > 0 {
                         tracing::warn!(
-                            url = url.as_ref(),
+                            url = url.as_str(),
                             "HTTP GET failed to retrieve entire body, retrying"
                         );
                     }
                 }
                 Err(DownloadError::Ureq(err)) => {
                     return Err(err)
-                        .with_context(|| format!("HTTP GET request for {} failed", url.as_ref()));
+                        .with_context(|| format!("HTTP GET request for {} failed", url.as_str()));
                 }
                 Err(DownloadError::Io(err)) => {
                     return Err(err)
-                        .with_context(|| format!("failed to retrieve body for {}", url.as_ref()));
+                        .with_context(|| format!("failed to retrieve body for {}", url.as_str()));
                 }
             }
         }
 
         anyhow::bail!(
             "failed to retrieve {} after {total} tries due to I/O failures reading the response body, try using --xwin-http-retries to increase the retry count",
-            url.as_ref()
+            url.as_str()
         );
     }
 

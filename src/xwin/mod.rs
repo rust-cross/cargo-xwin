@@ -3,7 +3,8 @@
 // Dual-licensed under Apache-2.0 OR MIT; see `LICENSE-APACHE` and `LICENSE-MIT` in this directory.
 // Modified for `cargo-xwin`: trimmed unused CLI/minimize/winsysroot/vcrd paths; rewrote payload
 // selection to take arch and variant from the selection loop; replaced the `versions` and `regex`
-// crates with small parsers; fixed the ATL spectre package IDs.
+// crates with small parsers; fixed the ATL spectre package IDs; always use the UCRT bundled with
+// the SDK; add the separate ARM64 debug CRT packages when debug libs are requested.
 
 use anyhow::{Context as _, Error};
 pub(crate) use camino::{Utf8Path as Path, Utf8PathBuf as PathBuf};
@@ -165,6 +166,9 @@ impl Payload {
         match self.kind {
             PayloadKind::CrtHeaders => "CRT.headers".to_owned(),
             PayloadKind::AtlHeaders => "ATL.headers".to_owned(),
+            PayloadKind::CrtLibs if self.filename.as_str().contains(".debug.") => {
+                format!("CRT.libs.{arch}.{variant}.debug")
+            }
             PayloadKind::CrtLibs => format!("CRT.libs.{arch}.{variant}"),
             PayloadKind::AtlLibs if self.variant == Some(Variant::Spectre) => {
                 format!("ATL.libs.{arch}.spectre")
@@ -212,6 +216,7 @@ pub(crate) fn prune_pkg_list(
     arches: u32,
     variants: u32,
     include_atl: bool,
+    include_debug_libs: bool,
     sdk_version: Option<&str>,
     crt_version: Option<&str>,
 ) -> Result<PrunedPackageList, Error> {
@@ -225,6 +230,7 @@ pub(crate) fn prune_pkg_list(
         variants,
         &mut payloads,
         include_atl,
+        include_debug_libs,
         crt_version,
     )?;
     let sdk_version = get_sdk(pkgs, arches, sdk_version, &mut payloads)?;
@@ -264,6 +270,7 @@ fn get_crt(
     variants: u32,
     pruned: &mut Vec<Payload>,
     include_atl: bool,
+    include_debug_libs: bool,
     crt_version: Option<&str>,
 ) -> Result<(), Error> {
     let build_tools = pkgs
@@ -331,18 +338,30 @@ fn get_crt(
             } else {
                 ""
             };
-            let crt_lib_id = format!(
-                "Microsoft.VC.{crt_version}.CRT.{arch_id}.{variant_id}{spectre_suffix}.base"
-            );
+            let crt_lib_id =
+                format!("Microsoft.VC.{crt_version}.CRT.{arch_id}.{variant_id}{spectre_suffix}");
 
-            match pkgs.get(&crt_lib_id) {
+            match pkgs.get(&format!("{crt_lib_id}.base")) {
                 Some(crt_libs) => pruned.push(make_vc_payload(
                     &crt_libs.payloads[0],
                     PayloadKind::CrtLibs,
                     Some(arch),
                     Some(variant),
                 )),
-                None => tracing::warn!("Unable to locate '{crt_lib_id}'"),
+                None => tracing::warn!("Unable to locate '{crt_lib_id}.base'"),
+            }
+
+            // Some arches (currently ARM64) ship the static debug CRT, such as
+            // libcmtd.lib, in a separate package with the same layout
+            if include_debug_libs
+                && let Some(debug_libs) = pkgs.get(&format!("{crt_lib_id}.debug.base"))
+            {
+                pruned.push(make_vc_payload(
+                    &debug_libs.payloads[0],
+                    PayloadKind::CrtLibs,
+                    Some(arch),
+                    Some(variant),
+                ));
             }
         }
     }
@@ -606,28 +625,22 @@ fn get_sdk(
         &sdk_cabs,
     );
 
-    // Universal CRT lives in a single MSI (either its own package or inside the SDK package)
-    let (msi, ucrt_cabs) =
-        if let Some(ucrt) = pkgs.get("Microsoft.Windows.UniversalCRT.HeadersLibsSources.Msi") {
-            let msi = ucrt
-                .payloads
-                .iter()
-                .find(|payload| {
-                    payload.file_name == "Universal CRT Headers Libraries and Sources-x86_en-us.msi"
+    // Take the Universal CRT bundled with the selected SDK, as Visual Studio does.
+    // The standalone `Microsoft.Windows.UniversalCRT.HeadersLibsSources.Msi`
+    // package is an old UCRT kept for the v140 and Windows XP toolsets.
+    let msi = sdk
+        .payloads
+        .iter()
+        .find(|payload| {
+            payload
+                .file_name
+                .strip_prefix("Installers")
+                .is_some_and(|name| {
+                    name.trim_start_matches(['\\', '/'])
+                        == "Universal CRT Headers Libraries and Sources-x86_en-us.msi"
                 })
-                .context("unable to find Universal CRT MSI")?;
-            (msi, extract_cabs(ucrt))
-        } else {
-            let msi = sdk
-                .payloads
-                .iter()
-                .find(|payload| {
-                    payload.file_name
-                        == "Installers/Universal CRT Headers Libraries and Sources-x86_en-us.msi"
-                })
-                .context("unable to find Universal CRT MSI")?;
-            (msi, Arc::clone(&sdk_cabs))
-        };
+        })
+        .with_context(|| format!("unable to find Universal CRT MSI in {}", sdk.id))?;
 
     push_msi(
         msi,
@@ -635,7 +648,7 @@ fn get_sdk(
         PayloadKind::Ucrt,
         None,
         None,
-        &ucrt_cabs,
+        &sdk_cabs,
     );
 
     Ok(sdk_version)
@@ -676,35 +689,102 @@ fn symlink_on_windows_too(original: &str, link: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod test {
     use super::{
-        Arch, PayloadKind, Variant, get_atl, get_latest_sdk_version as glsv, manifest,
+        Arch, PayloadKind, Variant, get_atl, get_crt, get_latest_sdk_version as glsv, manifest,
         match_sdk_msi, parse_version,
     };
     use std::collections::BTreeMap;
+
+    /// Builds a package map with one VSIX payload per package ID.
+    fn vsix_pkgs(ids: &[&str]) -> BTreeMap<String, manifest::ManifestItem> {
+        ids.iter()
+            .map(|&id| {
+                let item = serde_json::from_value(serde_json::json!({
+                    "id": id,
+                    "type": "Vsix",
+                    "payloads": [{
+                        "fileName": format!("{id}.vsix"),
+                        "sha256": "00".repeat(32),
+                        "url": "https://example.invalid",
+                    }],
+                }))
+                .unwrap();
+                (id.to_owned(), item)
+            })
+            .collect()
+    }
+
+    /// ARM64 ships its static debug CRT (libcmtd.lib etc.) in a separate
+    /// `.debug.base` package, which is only wanted with debug libs.
+    #[test]
+    fn crt_debug_packages_follow_include_debug_libs() {
+        let mut pkgs = vsix_pkgs(&[
+            "Microsoft.VC.14.44.CRT.Headers.base",
+            "Microsoft.VC.14.44.CRT.x64.Desktop.base",
+            "Microsoft.VC.14.44.CRT.ARM64.Desktop.base",
+            "Microsoft.VC.14.44.CRT.ARM64.Desktop.debug.base",
+        ]);
+        pkgs.insert(
+            "Microsoft.VisualStudio.Product.BuildTools".to_owned(),
+            serde_json::from_value(serde_json::json!({
+                "id": "Microsoft.VisualStudio.Product.BuildTools",
+                "type": "Product",
+                "dependencies": { "Microsoft.VisualStudio.Component.VC.14.44.x86.x64": {} },
+            }))
+            .unwrap(),
+        );
+
+        let crt_libs = |include_debug_libs| {
+            let mut pruned = Vec::new();
+            get_crt(
+                &pkgs,
+                Arch::X86_64 as u32 | Arch::Aarch64 as u32,
+                Variant::Desktop as u32,
+                &mut pruned,
+                false,
+                include_debug_libs,
+                None,
+            )
+            .unwrap();
+            pruned
+                .into_iter()
+                .filter(|p| p.kind == PayloadKind::CrtLibs)
+                .map(|p| (p.filename.to_string(), p.target_arch, p.variant))
+                .collect::<Vec<_>>()
+        };
+
+        let desktop = Some(Variant::Desktop);
+        let base = vec![
+            (
+                "Microsoft.VC.14.44.CRT.x64.Desktop.base.vsix".to_owned(),
+                Some(Arch::X86_64),
+                desktop,
+            ),
+            (
+                "Microsoft.VC.14.44.CRT.arm64.Desktop.base.vsix".to_owned(),
+                Some(Arch::Aarch64),
+                desktop,
+            ),
+        ];
+        assert_eq!(crt_libs(false), base);
+
+        let mut with_debug = base;
+        with_debug.push((
+            "Microsoft.VC.14.44.CRT.arm64.Desktop.debug.base.vsix".to_owned(),
+            Some(Arch::Aarch64),
+            desktop,
+        ));
+        assert_eq!(crt_libs(true), with_debug);
+    }
 
     /// ATL spectre packages are named `.Spectre`, unlike the CRT's `.spectre`,
     /// and must be selected alongside the regular ATL libs.
     #[test]
     fn atl_spectre_libs_are_selected_and_tagged() {
-        let pkgs: BTreeMap<String, manifest::ManifestItem> = [
+        let pkgs = vsix_pkgs(&[
             "Microsoft.VC.14.52.ATL.Headers.base",
             "Microsoft.VC.14.52.ATL.X64.base",
             "Microsoft.VC.14.52.ATL.X64.Spectre.base",
-        ]
-        .into_iter()
-        .map(|id| {
-            let item = serde_json::from_value(serde_json::json!({
-                "id": id,
-                "type": "Vsix",
-                "payloads": [{
-                    "fileName": format!("{id}.vsix"),
-                    "sha256": "00".repeat(32),
-                    "url": "https://example.invalid",
-                }],
-            }))
-            .unwrap();
-            (id.to_owned(), item)
-        })
-        .collect();
+        ]);
 
         let mut pruned = Vec::new();
         get_atl(&pkgs, Arch::X86_64 as u32, true, &mut pruned, "14.52").unwrap();
