@@ -265,16 +265,25 @@ pub enum CrtLinkage {
 }
 
 pub fn crt_linkage(workdir: &Path, target: &str) -> Result<CrtLinkage> {
+    crt_linkage_with(env::var("RUSTFLAGS").ok().as_deref(), || {
+        get_rustflags(workdir, target)
+    })
+}
+
+fn crt_linkage_with(
+    rustflags: Option<&str>,
+    cargo_flags: impl FnOnce() -> Result<Option<cargo_config2::Flags>>,
+) -> Result<CrtLinkage> {
     // Check RUSTFLAGS environment variable first
-    if let Ok(rustflags) = env::var("RUSTFLAGS") {
+    if let Some(rustflags) = rustflags {
         if rustflags.contains("+crt-static") {
-            let flags = cargo_config2::Flags::from_space_separated(&rustflags);
+            let flags = cargo_config2::Flags::from_space_separated(rustflags);
             return Ok(static_linkage(&flags.flags));
         }
     }
 
     // Check cargo configuration
-    if let Some(flags) = get_rustflags(workdir, target)? {
+    if let Some(flags) = cargo_flags()? {
         for flag in &flags.flags {
             if flag.contains("+crt-static") {
                 return Ok(static_linkage(&flags.flags));
@@ -357,73 +366,50 @@ pub fn http_agent() -> Result<ureq::Agent> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::env;
 
     #[test]
     fn test_crt_linkage_env_var() {
-        // Test with RUSTFLAGS environment variable containing +crt-static
-        unsafe {
-            env::set_var("RUSTFLAGS", "-C target-feature=+crt-static");
-        }
+        let static_linkage = crt_linkage_with(Some("-C target-feature=+crt-static"), || {
+            panic!("an explicit static RUSTFLAGS should take precedence over Cargo config")
+        });
+        assert_eq!(static_linkage.unwrap(), CrtLinkage::Static);
 
-        let result = crt_linkage(Path::new("."), "x86_64-pc-windows-msvc");
-        assert_eq!(result.unwrap(), CrtLinkage::Static);
-
-        // Test with RUSTFLAGS not containing +crt-static
-        unsafe {
-            env::set_var("RUSTFLAGS", "-C opt-level=3");
-        }
-
-        let result = crt_linkage(Path::new("."), "x86_64-pc-windows-msvc");
-        assert_eq!(result.unwrap(), CrtLinkage::Dynamic);
-
-        // Clean up
-        unsafe {
-            env::remove_var("RUSTFLAGS");
-        }
+        let non_static = crt_linkage_with(Some("-C opt-level=3"), || Ok(None));
+        assert_eq!(non_static.unwrap(), CrtLinkage::Dynamic);
     }
 
     #[test]
     fn test_crt_linkage_no_flags() {
-        // Test with no RUSTFLAGS
-        unsafe {
-            env::remove_var("RUSTFLAGS");
-        }
-
-        let result = crt_linkage(Path::new("."), "x86_64-pc-windows-msvc");
-        assert_eq!(result.unwrap(), CrtLinkage::Dynamic);
+        assert_eq!(
+            crt_linkage_with(None, || Ok(None)).unwrap(),
+            CrtLinkage::Dynamic
+        );
     }
 
     #[test]
-    fn test_crt_linkage_config_file() {
-        // Test with a temporary config file containing +crt-static
-        let test_dir = std::env::temp_dir().join("test_cargo_config");
-        std::fs::create_dir_all(&test_dir).unwrap();
-        std::fs::create_dir_all(test_dir.join(".cargo")).unwrap();
-
+    fn test_crt_linkage_config_file() -> Result<()> {
+        let test_dir = tempfile::tempdir()?;
+        let cargo_dir = test_dir.path().join(".cargo");
+        fs::create_dir(&cargo_dir)?;
+        let config_path = cargo_dir.join("config.toml");
         let config_content = r#"[target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]"#;
-        std::fs::write(test_dir.join(".cargo/config.toml"), config_content).unwrap();
+        let cargo_flags = || {
+            let options = cargo_config2::ResolveOptions::default()
+                .env(std::iter::empty::<(OsString, OsString)>())
+                .cargo_home(None::<PathBuf>);
+            let config = cargo_config2::Config::load_with_options(test_dir.path(), options)?;
+            Ok(config.rustflags("x86_64-pc-windows-msvc")?)
+        };
 
-        unsafe {
-            env::remove_var("RUSTFLAGS");
-        }
-
-        let result = crt_linkage(&test_dir, "x86_64-pc-windows-msvc");
-        assert_eq!(result.unwrap(), CrtLinkage::Static);
+        fs::write(&config_path, config_content)?;
+        assert_eq!(crt_linkage_with(None, cargo_flags)?, CrtLinkage::Static);
 
         let hybrid = r#"
 [target.'cfg(windows)']
 rustflags = ["-C", "link-args=/NODEFAULTLIB:libucrt.lib", "-C", "link-args=/DEFAULTLIB:ucrt.lib"]"#;
-        std::fs::write(
-            test_dir.join(".cargo/config.toml"),
-            format!("{config_content}{hybrid}"),
-        )
-        .unwrap();
-        let result = crt_linkage(&test_dir, "x86_64-pc-windows-msvc");
-        assert_eq!(result.unwrap(), CrtLinkage::Hybrid);
-
-        // Clean up
-        std::fs::remove_dir_all(&test_dir).unwrap();
+        fs::write(&config_path, format!("{config_content}{hybrid}"))?;
+        assert_eq!(crt_linkage_with(None, cargo_flags)?, CrtLinkage::Hybrid);
+        Ok(())
     }
 }
