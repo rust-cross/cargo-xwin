@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Prepares an Amp orb to build and test cargo-xwin, mirroring the Ubuntu CI job.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+step() {
+  local name=$1
+  shift
+  local start=$SECONDS
+  echo "==> $name"
+  "$@"
+  echo "<== $name ($((SECONDS - start))s)"
+}
+
+install_apt_packages() {
+  # clang/lld/llvm provide clang-cl, lld-link and llvm-lib; wine runs `xwin run`/`xwin test`
+  local packages=(clang lld llvm ninja-build cmake wine)
+  local missing=()
+  for pkg in "${packages[@]}"; do
+    dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed" || missing+=("$pkg")
+  done
+  if ((${#missing[@]})); then
+    sudo apt-get update -qq
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${missing[@]}"
+  fi
+}
+
+install_rust() {
+  if ! command -v rustup >/dev/null 2>&1 && [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+    curl --proto '=https' --tlsv1.2 -sSf --compressed https://sh.rustup.rs |
+      sh -s -- -y --profile minimal
+  fi
+  export PATH="$HOME/.cargo/bin:$PATH"
+  rustup toolchain install stable --profile minimal \
+    --component clippy,rustfmt,llvm-tools \
+    --target x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
+  rustup default stable
+}
+
+build() {
+  cargo build --locked --release
+  cargo test --locked --lib --no-run
+}
+
+precache_sysroots() {
+  # Skips the download when the cache in ~/.cache/cargo-xwin is already complete
+  target/release/cargo-xwin xwin cache xwin
+  target/release/cargo-xwin xwin cache windows-msvc-sysroot
+}
+
+step "apt packages" install_apt_packages
+step "rust toolchain" install_rust
+step "build cargo-xwin" build
+step "pre-cache Windows sysroots" precache_sysroots
