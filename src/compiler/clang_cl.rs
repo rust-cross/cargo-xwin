@@ -283,6 +283,7 @@ impl<'a> ClangCl<'a> {
             arches,
             variants,
             self.xwin_options.xwin_include_atl,
+            self.xwin_options.xwin_include_debug_libs,
             self.xwin_options.xwin_sdk_version.as_deref(),
             self.xwin_options.xwin_crt_version.as_deref(),
         )?;
