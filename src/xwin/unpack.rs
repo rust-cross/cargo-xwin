@@ -105,29 +105,29 @@ pub(crate) fn unpack(
                 if fname.starts_with("Contents/")
                     && (fname.contains("lib") || fname.contains("include"))
                 {
+                    // Only the components from the first `lib`/`include` onward
+                    // are written, so validate exactly those
+                    let rel_path: PathBuf = Path::new(fname.as_ref())
+                        .components()
+                        .skip_while(|comp| comp.as_str() != "lib" && comp.as_str() != "include")
+                        .collect();
                     anyhow::ensure!(
-                        file.enclosed_name().is_some(),
+                        rel_path
+                            .components()
+                            .all(|comp| matches!(comp, camino::Utf8Component::Normal(_))),
                         "unsafe zip entry path '{fname}' in {pkg}"
                     );
-                    to_extract.push(findex);
+                    to_extract.push((findex, rel_path));
                     total_uncompressed += file.size();
                 }
             }
 
             item.progress.set_length(total_uncompressed);
 
-            for findex in to_extract {
+            for (findex, rel_path) in to_extract {
                 let mut file = zip.by_index(findex)?;
                 let file_name = file.name()?.into_owned();
-                let zip_path = Path::new(&file_name);
-                let mut fs_path = output_dir.clone();
-
-                for comp in zip_path
-                    .components()
-                    .skip_while(|comp| comp.as_str() != "lib" && comp.as_str() != "include")
-                {
-                    fs_path.push(comp);
-                }
+                let fs_path = output_dir.join(&rel_path);
 
                 if let Some(parent) = fs_path.parent()
                     && !parent.exists()
@@ -490,10 +490,13 @@ mod test {
     #[test]
     fn unpack_vsix_rejects_path_traversal_entry() {
         let temp = tempfile::tempdir().unwrap();
-        let work_dir = PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+        let temp_root = PathBuf::from_path_buf(temp.path().to_path_buf()).unwrap();
+        let work_dir = temp_root.join("work");
         let ctx = Ctx::with_hidden_progress(work_dir, ureq::Agent::new_with_defaults(), 0).unwrap();
 
-        let vsix = build_vsix(&[("Contents/../../include/evil.h", b"pwn")]);
+        // The full name stays inside the archive root, but the part written
+        // after the leading components are dropped climbs out of the work dir.
+        let vsix = build_vsix(&[("Contents/a/b/c/d/e/include/../../../../x/evil.h", b"pwn")]);
         let item = WorkItem {
             progress: indicatif::ProgressBar::hidden(),
             payload: Payload {
@@ -512,5 +515,6 @@ mod test {
             err.to_string().contains("unsafe zip entry path"),
             "unexpected error: {err:#}"
         );
+        assert!(!temp_root.join("x/evil.h").exists());
     }
 }
