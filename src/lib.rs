@@ -6,7 +6,7 @@ mod macros;
 mod options;
 mod run;
 mod test;
-pub mod xwin;
+mod xwin;
 
 pub use bench::Bench;
 pub use cache::Cache;
@@ -15,3 +15,4 @@ pub use macros::{build::Build, check::Check, clippy::Clippy, doc::Doc, rustc::Ru
 pub use options::XWinOptions;
 pub use run::Run;
 pub use test::Test;
+pub use xwin::{Arch, Variant};

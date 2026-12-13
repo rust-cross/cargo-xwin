@@ -1,6 +1,7 @@
 // Vendored from `xwin` v0.10.0 (https://github.com/Jake-Shadle/xwin).
 // Copyright (c) 2021 Jake Shadle
 // Dual-licensed under Apache-2.0 OR MIT; see `LICENSE-APACHE` and `LICENSE-MIT` in this directory.
+// Modified for `cargo-xwin`: removed `ProgressTarget` and unused `Sha256` helpers.
 
 use super::{Path, PathBuf};
 use anyhow::{Context as _, Error};
@@ -54,8 +55,9 @@ impl std::str::FromStr for Sha256 {
         );
 
         let mut digest = [0u8; 32];
-        for (dst, pair) in digest.iter_mut().zip(hex_str.as_bytes().chunks_exact(2)) {
-            *dst = (hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?;
+        let (pairs, _) = hex_str.as_bytes().as_chunks::<2>();
+        for (dst, &[hi, lo]) in digest.iter_mut().zip(pairs) {
+            *dst = (hex_nibble(hi)? << 4) | hex_nibble(lo)?;
         }
 
         Ok(Self(digest))

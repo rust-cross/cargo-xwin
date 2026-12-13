@@ -275,11 +275,11 @@ fn crt_linkage_with(
     cargo_flags: impl FnOnce() -> Result<Option<cargo_config2::Flags>>,
 ) -> Result<CrtLinkage> {
     // Check RUSTFLAGS environment variable first
-    if let Some(rustflags) = rustflags {
-        if rustflags.contains("+crt-static") {
-            let flags = cargo_config2::Flags::from_space_separated(rustflags);
-            return Ok(static_linkage(&flags.flags));
-        }
+    if let Some(rustflags) = rustflags
+        && rustflags.contains("+crt-static")
+    {
+        let flags = cargo_config2::Flags::from_space_separated(rustflags);
+        return Ok(static_linkage(&flags.flags));
     }
 
     // Check cargo configuration

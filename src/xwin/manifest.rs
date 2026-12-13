@@ -1,6 +1,8 @@
 // Vendored from `xwin` v0.10.0 (https://github.com/Jake-Shadle/xwin).
 // Copyright (c) 2021 Jake Shadle
 // Dual-licensed under Apache-2.0 OR MIT; see `LICENSE-APACHE` and `LICENSE-MIT` in this directory.
+// Modified for `cargo-xwin`: kept only the manifest fields cargo-xwin reads, uses derived
+// deserializers, and picks the release channel from the VS version.
 
 use anyhow::{Context as _, ensure};
 use serde::{Deserialize, de};

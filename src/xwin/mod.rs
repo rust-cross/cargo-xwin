@@ -1,7 +1,9 @@
 // Vendored from `xwin` v0.10.0 (https://github.com/Jake-Shadle/xwin).
 // Copyright (c) 2021 Jake Shadle
 // Dual-licensed under Apache-2.0 OR MIT; see `LICENSE-APACHE` and `LICENSE-MIT` in this directory.
-// Modified for `cargo-xwin`: trimmed unused CLI/minimize/winsysroot/vcrd paths and upgraded to `zip` 9.x.
+// Modified for `cargo-xwin`: trimmed unused CLI/minimize/winsysroot/vcrd paths; rewrote payload
+// selection to take arch and variant from the selection loop; replaced the `versions` and `regex`
+// crates with small parsers; fixed the ATL spectre package IDs.
 
 use anyhow::{Context as _, Error};
 pub(crate) use camino::{Utf8Path as Path, Utf8PathBuf as PathBuf};
@@ -164,6 +166,9 @@ impl Payload {
             PayloadKind::CrtHeaders => "CRT.headers".to_owned(),
             PayloadKind::AtlHeaders => "ATL.headers".to_owned(),
             PayloadKind::CrtLibs => format!("CRT.libs.{arch}.{variant}"),
+            PayloadKind::AtlLibs if self.variant == Some(Variant::Spectre) => {
+                format!("ATL.libs.{arch}.spectre")
+            }
             PayloadKind::AtlLibs => format!("ATL.libs.{arch}"),
             PayloadKind::SdkHeaders => format!("SDK.headers.{arch}.{variant}"),
             PayloadKind::SdkLibs => format!("SDK.libs.{arch}"),
@@ -367,9 +372,15 @@ fn get_atl(
         None,
     ));
 
-    let spectre_suffixes: &[&str] = if spectre { &["", ".spectre"] } else { &[""] };
+    // Unlike the CRT libs, the ATL spectre package IDs use `.Spectre`. Spectre
+    // payloads are tagged so splat knows they live under `lib/spectre`.
+    let spectre_suffixes: &[(&str, Option<Variant>)] = if spectre {
+        &[("", None), (".Spectre", Some(Variant::Spectre))]
+    } else {
+        &[("", None)]
+    };
 
-    for suffix in spectre_suffixes {
+    for &(suffix, variant) in spectre_suffixes {
         for arch in Arch::iter(arches) {
             let arch_id = arch.as_ms_str().to_ascii_uppercase();
             let atl_lib_id = format!("Microsoft.VC.{crt_version}.ATL.{arch_id}{suffix}.base");
@@ -379,7 +390,7 @@ fn get_atl(
                     &atl_libs.payloads[0],
                     PayloadKind::AtlLibs,
                     Some(arch),
-                    None,
+                    variant,
                 )),
                 None => tracing::warn!("Unable to locate '{atl_lib_id}'"),
             }
@@ -664,7 +675,56 @@ fn symlink_on_windows_too(original: &str, link: &Path) -> Result<(), Error> {
 
 #[cfg(test)]
 mod test {
-    use super::{Arch, get_latest_sdk_version as glsv, match_sdk_msi, parse_version};
+    use super::{
+        Arch, PayloadKind, Variant, get_atl, get_latest_sdk_version as glsv, manifest,
+        match_sdk_msi, parse_version,
+    };
+    use std::collections::BTreeMap;
+
+    /// ATL spectre packages are named `.Spectre`, unlike the CRT's `.spectre`,
+    /// and must be selected alongside the regular ATL libs.
+    #[test]
+    fn atl_spectre_libs_are_selected_and_tagged() {
+        let pkgs: BTreeMap<String, manifest::ManifestItem> = [
+            "Microsoft.VC.14.52.ATL.Headers.base",
+            "Microsoft.VC.14.52.ATL.X64.base",
+            "Microsoft.VC.14.52.ATL.X64.Spectre.base",
+        ]
+        .into_iter()
+        .map(|id| {
+            let item = serde_json::from_value(serde_json::json!({
+                "id": id,
+                "type": "Vsix",
+                "payloads": [{
+                    "fileName": format!("{id}.vsix"),
+                    "sha256": "00".repeat(32),
+                    "url": "https://example.invalid",
+                }],
+            }))
+            .unwrap();
+            (id.to_owned(), item)
+        })
+        .collect();
+
+        let mut pruned = Vec::new();
+        get_atl(&pkgs, Arch::X86_64 as u32, true, &mut pruned, "14.52").unwrap();
+
+        let libs: Vec<_> = pruned
+            .iter()
+            .filter(|p| p.kind == PayloadKind::AtlLibs)
+            .map(|p| (p.filename.as_str(), p.variant))
+            .collect();
+        assert_eq!(
+            libs,
+            vec![
+                ("Microsoft.VC.14.52.ATL.X64.base.vsix", None),
+                (
+                    "Microsoft.VC.14.52.ATL.X64.Spectre.base.vsix",
+                    Some(Variant::Spectre)
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn sdk_versions() {

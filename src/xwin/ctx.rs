@@ -1,6 +1,9 @@
 // Vendored from `xwin` v0.10.0 (https://github.com/Jake-Shadle/xwin).
 // Copyright (c) 2021 Jake Shadle
 // Dual-licensed under Apache-2.0 OR MIT; see `LICENSE-APACHE` and `LICENSE-MIT` in this directory.
+// Modified for `cargo-xwin`: removed the temp-dir, unpack-marker and non-splat operations; buffers
+// use `Arc<[u8]>` instead of `bytes`; the retry count comes from `--xwin-http-retries`; SDK links
+// are created after all payloads are splatted.
 
 use super::{
     Path, PathBuf, PayloadKind, SplatConfig, WorkItem, download,
