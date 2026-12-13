@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::convert::TryInto;
 use std::env;
 use std::ffi::OsStr;
@@ -11,7 +11,6 @@ use fs_err as fs;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use path_slash::PathExt;
 use which::which_in;
-use xwin::util::ProgressTarget;
 
 use crate::cache::prepare_xwin_cache_dir;
 use crate::compiler::common::{
@@ -21,6 +20,7 @@ use crate::compiler::common::{
 };
 use crate::compiler::rustflags::CargoRustFlags;
 use crate::options::XWinOptions;
+use crate::xwin;
 
 #[derive(Debug)]
 pub struct ClangCl<'a> {
@@ -259,14 +259,14 @@ impl<'a> ClangCl<'a> {
             return Ok(());
         }
 
-        let draw_target = ProgressTarget::Stdout;
-
         let agent = http_agent()?;
         let xwin_dir = adjust_canonicalization(cache_dir.to_slash_lossy().to_string());
-        // timeout defaults to 60s, retry 3 times
-        let ctx = xwin::Ctx::with_dir(xwin::PathBuf::from(xwin_dir), draw_target, agent, 3)?;
-        let ctx = std::sync::Arc::new(ctx);
-        let pkg_manifest = self.load_manifest(&ctx, draw_target)?;
+        let ctx = xwin::Ctx::with_dir(
+            xwin::PathBuf::from(xwin_dir),
+            agent,
+            self.xwin_options.xwin_http_retries,
+        )?;
+        let packages = self.load_manifest(&ctx)?;
 
         let arches = self
             .xwin_options
@@ -279,13 +279,12 @@ impl<'a> ClangCl<'a> {
             .iter()
             .fold(0, |acc, var| acc | *var as u32);
         let pruned = xwin::prune_pkg_list(
-            &pkg_manifest,
+            &packages,
             arches,
             variants,
             self.xwin_options.xwin_include_atl,
-            false,
-            self.xwin_options.xwin_sdk_version.clone(),
-            self.xwin_options.xwin_crt_version.clone(),
+            self.xwin_options.xwin_sdk_version.as_deref(),
+            self.xwin_options.xwin_crt_version.as_deref(),
         )?;
         if pruned
             .payloads
@@ -294,84 +293,37 @@ impl<'a> ClangCl<'a> {
         {
             return Ok(());
         }
-        let op = xwin::Ops::Splat(xwin::SplatConfig {
+        let splat_config = xwin::SplatConfig {
             include_debug_libs: self.xwin_options.xwin_include_debug_libs,
             include_debug_symbols: self.xwin_options.xwin_include_debug_symbols,
             enable_symlinks: !cfg!(target_os = "macos"),
-            preserve_ms_arch_notation: false,
-            use_winsysroot_style: false,
-            copy: false,
             output: cache_dir.clone().try_into()?,
-            map: None,
-        });
-        let pkgs = pkg_manifest.packages;
+        };
         let mut downloaded_files = HashSet::new();
 
-        let mp = MultiProgress::with_draw_target(draw_target.into());
-        let work_items: Vec<_> = pruned.payloads
-        .into_iter()
-        .map(|pay| {
-            downloaded_files.insert(pay.filename.clone());
+        let mp = MultiProgress::with_draw_target(ctx.draw_target());
+        let work_items: Vec<_> = pruned
+            .payloads
+            .into_iter()
+            .map(|pay| {
+                downloaded_files.insert(pay.filename.clone());
 
-            let prefix = match pay.kind {
-                xwin::PayloadKind::CrtHeaders => "CRT.headers".to_owned(),
-                xwin::PayloadKind::AtlHeaders => "ATL.headers".to_owned(),
-                xwin::PayloadKind::CrtLibs => {
-                    format!(
-                        "CRT.libs.{}.{}",
-                        pay.target_arch.map(|ta| ta.as_str()).unwrap_or("all"),
-                        pay.variant.map(|v| v.as_str()).unwrap_or("none")
-                    )
+                let pb = mp.add(
+                    ProgressBar::with_draw_target(Some(0), ctx.draw_target())
+                        .with_prefix(pay.progress_prefix())
+                        .with_style(
+                            ProgressStyle::default_bar()
+                                .template("{spinner:.green} {prefix:.bold} [{elapsed}] {wide_bar:.green} {bytes}/{total_bytes} {msg}")
+                                .unwrap()
+                                .progress_chars("=> "),
+                        ),
+                );
+                xwin::WorkItem {
+                    payload: pay,
+                    progress: pb,
                 }
-                xwin::PayloadKind::AtlLibs => {
-                    format!(
-                        "ATL.libs.{}",
-                        pay.target_arch.map(|ta| ta.as_str()).unwrap_or("all"),
-                    )
-                }
-                xwin::PayloadKind::SdkHeaders => {
-                    format!(
-                        "SDK.headers.{}.{}",
-                        pay.target_arch.map(|v| v.as_str()).unwrap_or("all"),
-                        pay.variant.map(|v| v.as_str()).unwrap_or("none")
-                    )
-                }
-                xwin::PayloadKind::SdkLibs => {
-                    format!(
-                        "SDK.libs.{}",
-                        pay.target_arch.map(|ta| ta.as_str()).unwrap_or("all")
-                    )
-                }
-                xwin::PayloadKind::SdkStoreLibs => "SDK.libs.store.all".to_owned(),
-                xwin::PayloadKind::Ucrt => "SDK.ucrt.all".to_owned(),
-                xwin::PayloadKind::VcrDebug => {
-                    let prefix = match pay.filename.to_string().contains("UCRT") {
-                        true => "UCRT.Debug",
-                        false => "VC.Runtime.Debug"
-                    };
-
-                    format!(
-                        "{}.{}",
-                        prefix,
-                        pay.target_arch.map_or("all", |ta| ta.as_str())
-                    )
-                }
-
-            };
-
-            let pb = mp.add(
-                ProgressBar::with_draw_target(Some(0), draw_target.into()).with_prefix(prefix).with_style(
-                    ProgressStyle::default_bar()
-                        .template("{spinner:.green} {prefix:.bold} [{elapsed}] {wide_bar:.green} {bytes}/{total_bytes} {msg}").unwrap()
-                        .progress_chars("=> "),
-                ),
-            );
-            xwin::WorkItem {
-                payload: std::sync::Arc::new(pay),
-                progress: pb,
-            }
-        })
-        .collect();
+            })
+            .collect();
 
         mp.set_move_cursor(true);
         if mp.is_hidden() {
@@ -379,14 +331,11 @@ impl<'a> ClangCl<'a> {
         }
         let start_time = Instant::now();
         ctx.execute(
-            pkgs,
             work_items,
-            pruned.crt_version,
-            pruned.sdk_version,
-            None,
+            &pruned.sdk_version,
             arches,
             variants,
-            op,
+            splat_config,
         )?;
 
         let downloaded_arches: Vec<_> = self
@@ -426,10 +375,8 @@ impl<'a> ClangCl<'a> {
     fn load_manifest(
         &self,
         ctx: &xwin::Ctx,
-        dt: ProgressTarget,
-    ) -> Result<xwin::manifest::PackageManifest> {
-        let manifest_pb = ProgressBar::with_draw_target(Some(0), dt.into())
-            .with_style(
+    ) -> Result<BTreeMap<String, xwin::manifest::ManifestItem>> {
+        let manifest_pb = ProgressBar::with_draw_target(Some(0), ctx.draw_target()).with_style(
             ProgressStyle::default_bar()
                 .template(
                     "{spinner:.green} {prefix:.bold} [{elapsed}] {wide_bar:.green} {bytes}/{total_bytes} {msg}",
@@ -439,12 +386,8 @@ impl<'a> ClangCl<'a> {
         manifest_pb.set_prefix("Manifest");
         manifest_pb.set_message("📥 downloading");
 
-        let manifest = xwin::manifest::get_manifest(
-            ctx,
-            self.xwin_options.xwin_version,
-            "release",
-            manifest_pb.clone(),
-        )?;
+        let manifest =
+            xwin::manifest::get_manifest(ctx, self.xwin_options.xwin_version, manifest_pb.clone())?;
         let pkg_manifest =
             xwin::manifest::get_package_manifest(ctx, &manifest, manifest_pb.clone())?;
         manifest_pb.finish_with_message("📥 downloaded");

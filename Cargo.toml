@@ -15,6 +15,8 @@ pkg-url = "{ repo }/releases/download/v{ version }/{ name }-v{ version }.{ targe
 
 [dependencies]
 anyhow = "1.0.53"
+cab = "0.6"
+camino = "1.0"
 cargo-config2 = "0.1.4"
 cargo-options = "0.8.1"
 clap = { version = "4.3.0", features = [
@@ -27,13 +29,17 @@ dirs = "7.0.0"
 fs-err = "3.0.0"
 humantime = "2.1.0"
 indicatif = "0.18.3"
+msi = "0.11"
 paste = "1.0.12"
 path-slash = "0.2.0"
+rayon = "1.5"
 serde = { version = "1.0.216", features = ["derive"] }
 serde_json = "1.0.150"
+sha2 = "0.11"
 shlex = "2"
 tar = "0.4.46"
 toml = { version = "1", default-features = false, features = ["display"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.17", features = ["fmt"] }
 ureq = { version = "3.0.12", default-features = false, features = [
     "gzip",
@@ -41,8 +47,8 @@ ureq = { version = "3.0.12", default-features = false, features = [
     "socks-proxy",
 ] }
 which = "8.0.0"
-xwin = { version = "0.10.0", default-features = false }
 xz2 = "0.1.7"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 [features]
 # By default we use rustls for TLS

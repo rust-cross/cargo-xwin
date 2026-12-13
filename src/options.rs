@@ -9,6 +9,8 @@ use clap::{
 };
 use fs_err as fs;
 
+use crate::xwin;
+
 /// MSVC cross compiler
 #[derive(Clone, Debug, Default, ValueEnum)]
 pub enum CrossCompiler {
