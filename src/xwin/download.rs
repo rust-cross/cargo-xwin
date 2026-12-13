@@ -1,6 +1,8 @@
 // Vendored from `xwin` v0.10.0 (https://github.com/Jake-Shadle/xwin).
 // Copyright (c) 2021 Jake Shadle
 // Dual-licensed under Apache-2.0 OR MIT; see `LICENSE-APACHE` and `LICENSE-MIT` in this directory.
+// Modified for `cargo-xwin`: CAB payloads are attached during package selection instead of being
+// looked up by checksum; buffers use `Arc<[u8]>` instead of `bytes`.
 
 use super::{Cab, Ctx, Error, PathBuf, WorkItem};
 use anyhow::Context as _;

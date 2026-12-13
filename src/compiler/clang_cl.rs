@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::convert::TryInto;
 use std::env;
 use std::ffi::OsStr;
@@ -49,13 +49,13 @@ impl<'a> ClangCl<'a> {
             .or_else(|| env::current_dir().ok())
             .unwrap();
         let mut targets = cargo.target.clone();
-        if targets.is_empty() {
-            if let Some(build_target) = default_build_target_from_config(&workdir)? {
-                // if no target is specified, use the default build target
-                // Note that this is required, otherwise it may fail with link errors
-                cmd.arg("--target").arg(&build_target);
-                targets.push(build_target);
-            }
+        if targets.is_empty()
+            && let Some(build_target) = default_build_target_from_config(&workdir)?
+        {
+            // if no target is specified, use the default build target
+            // Note that this is required, otherwise it may fail with link errors
+            cmd.arg("--target").arg(&build_target);
+            targets.push(build_target);
         }
 
         for target in &targets {
@@ -299,7 +299,7 @@ impl<'a> ClangCl<'a> {
             enable_symlinks: !cfg!(target_os = "macos"),
             output: cache_dir.clone().try_into()?,
         };
-        let mut downloaded_files = HashSet::new();
+        let mut downloaded_files = BTreeSet::new();
 
         let mp = MultiProgress::with_draw_target(ctx.draw_target());
         let work_items: Vec<_> = pruned

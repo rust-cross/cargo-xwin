@@ -1,6 +1,9 @@
 // Vendored from `xwin` v0.10.0 (https://github.com/Jake-Shadle/xwin).
 // Copyright (c) 2021 Jake Shadle
 // Dual-licensed under Apache-2.0 OR MIT; see `LICENSE-APACHE` and `LICENSE-MIT` in this directory.
+// Modified for `cargo-xwin`: removed the copy/map/winsysroot/MS-arch-notation options; versioned
+// and title-case SDK links are created once in `finalize_sdk_links`; include scanning no longer
+// uses `regex`.
 
 use super::{
     Arch, Ctx, Error, Path, PathBuf, PayloadKind, Variant, WorkItem, symlink,
@@ -166,8 +169,8 @@ pub(crate) fn splat(
             src.push("lib");
             let mut target = roots.crt.join("lib");
 
-            let spectre = (variants & Variant::Spectre as u32) != 0;
-            if spectre {
+            // The regular and spectre ATL libs are separate packages
+            if variant == Some(Variant::Spectre) {
                 src.push("spectre");
                 target.push("spectre");
             }

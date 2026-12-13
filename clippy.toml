@@ -1,5 +1,3 @@
-msrv = "1.85.0"
-
 disallowed-types = [
     "std::fs::DirEntry",
     "std::fs::File",
@@ -26,6 +24,6 @@ disallowed-methods = [
     "std::fs::soft_link",
     "std::fs::symlink_metadata",
     "std::fs::write",
-    "std::os::windows::fs::symlink_file",
+    { path = "std::os::windows::fs::symlink_file", allow-invalid = true },
     "std::os::unix::fs::symlink",
 ]

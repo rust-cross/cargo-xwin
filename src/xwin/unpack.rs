@@ -1,7 +1,9 @@
 // Vendored from `xwin` v0.10.0 (https://github.com/Jake-Shadle/xwin).
 // Copyright (c) 2021 Jake Shadle
 // Dual-licensed under Apache-2.0 OR MIT; see `LICENSE-APACHE` and `LICENSE-MIT` in this directory.
-// Modified for `cargo-xwin`: updated to `zip` 9.x and `std::sync::Mutex`.
+// Modified for `cargo-xwin`: removed the `.unpack` marker cache; updated to `zip` 9.x and
+// `std::sync::Mutex`; rejects VSIX and MSI entries whose extracted path is not plain relative
+// names.
 
 use super::{Ctx, Error, Path, PathBuf, WorkItem, download::PayloadContents};
 use anyhow::Context as _;
@@ -296,11 +298,21 @@ pub(crate) fn unpack(
                             return None;
                         }
 
+                        let name = dir.join(fname);
+                        if !name
+                            .components()
+                            .all(|comp| matches!(comp, camino::Utf8Component::Normal(_)))
+                        {
+                            return Some(Err(anyhow::anyhow!(
+                                "unsafe MSI file path '{name}' in {pkg}"
+                            )));
+                        }
+
                         uncompressed += size;
 
                         Some(Ok(CabFile {
                             id: id.to_owned(),
-                            name: dir.join(fname),
+                            name,
                             sequence: seq,
                             size,
                         }))
