@@ -6,6 +6,7 @@ mod macros;
 mod options;
 mod run;
 mod test;
+pub mod xwin;
 
 pub use bench::Bench;
 pub use cache::Cache;
