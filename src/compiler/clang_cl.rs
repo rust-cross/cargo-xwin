@@ -387,8 +387,14 @@ impl<'a> ClangCl<'a> {
         manifest_pb.set_prefix("Manifest");
         manifest_pb.set_message("📥 downloading");
 
-        let manifest =
-            xwin::manifest::get_manifest(ctx, self.xwin_options.xwin_version, manifest_pb.clone())?;
+        let manifest = match &self.xwin_options.xwin_manifest {
+            Some(path) => xwin::manifest::read_manifest(path)?,
+            None => xwin::manifest::get_manifest(
+                ctx,
+                self.xwin_options.xwin_version,
+                manifest_pb.clone(),
+            )?,
+        };
         let pkg_manifest =
             xwin::manifest::get_package_manifest(ctx, &manifest, manifest_pb.clone())?;
         manifest_pb.finish_with_message("📥 downloaded");
@@ -621,6 +627,43 @@ mod tests {
                 assert_eq!(flag, format!("-I{}", pair[1]));
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn load_manifest_prefers_xwin_manifest_file() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let work_dir = xwin::PathBuf::try_from(temp.path().to_path_buf())?;
+        let ctx = xwin::Ctx::with_hidden_progress(work_dir, ureq::Agent::new_with_defaults(), 0)?;
+
+        // Files in `dl` are used as is, so nothing is downloaded here
+        let write_manifests = |channel: &Path, sha256: &str, package: &str| -> Result<()> {
+            let channel_json = format!(
+                r#"{{"channelItems": [{{"id": "vs", "type": "Manifest", "payloads": [{{
+                    "fileName": "VisualStudio.vsman",
+                    "sha256": "{sha256}",
+                    "url": "https://example.invalid/vsman"
+                }}]}}]}}"#
+            );
+            fs::write(channel, channel_json)?;
+            fs::write(
+                temp.path().join(format!("dl/pkg_manifest_{sha256}.vsman")),
+                format!(r#"{{"packages": [{{"id": "{package}", "type": "Vsix"}}]}}"#),
+            )?;
+            Ok(())
+        };
+        let file = temp.path().join("channel.json");
+        write_manifests(&file, &"a".repeat(64), "from-file")?;
+        let downloaded = temp.path().join("dl/manifest_17.json");
+        write_manifests(&downloaded, &"b".repeat(64), "from-channel")?;
+
+        let mut options = XWinOptions::default();
+        let packages = ClangCl::new(&options).load_manifest(&ctx)?;
+        assert!(packages.keys().eq(["from-channel"]));
+
+        options.xwin_manifest = Some(file);
+        let packages = ClangCl::new(&options).load_manifest(&ctx)?;
+        assert!(packages.keys().eq(["from-file"]));
         Ok(())
     }
 }

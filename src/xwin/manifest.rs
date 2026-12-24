@@ -2,9 +2,11 @@
 // Copyright (c) 2021 Jake Shadle
 // Dual-licensed under Apache-2.0 OR MIT; see `LICENSE-APACHE` and `LICENSE-MIT` in this directory.
 // Modified for `cargo-xwin`: kept only the manifest fields cargo-xwin reads, uses derived
-// deserializers, and picks the release channel from the VS version.
+// deserializers, picks the release channel from the VS version, and can read the channel manifest
+// from a file.
 
 use anyhow::{Context as _, ensure};
+use fs_err as fs;
 use serde::{Deserialize, de};
 use std::collections::BTreeMap;
 
@@ -58,6 +60,14 @@ pub(crate) fn get_manifest(
 
     serde_json::from_slice(&manifest_bytes)
         .with_context(|| format!("failed to deserialize manifest from {url}"))
+}
+
+/// Reads the top-level manifest from a file instead of downloading it.
+pub(crate) fn read_manifest(path: &std::path::Path) -> Result<Manifest, anyhow::Error> {
+    let manifest_bytes = fs::read(path)?;
+
+    serde_json::from_slice(&manifest_bytes)
+        .with_context(|| format!("failed to deserialize manifest from {}", path.display()))
 }
 
 /// Retrieves the package manifest specified in the input manifest.
@@ -164,5 +174,18 @@ mod test {
         );
         assert_eq!(manifest.channel_items[1].kind, ItemKind::Manifest);
         assert_eq!(manifest.channel_items[1].payloads.len(), 1);
+    }
+
+    #[test]
+    fn read_manifest_errors_name_the_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("channel.json");
+
+        let err = read_manifest(&path).unwrap_err();
+        assert!(format!("{err:#}").contains(&path.display().to_string()));
+
+        fs::write(&path, "not json").unwrap();
+        let err = read_manifest(&path).unwrap_err();
+        assert!(format!("{err:#}").contains(&path.display().to_string()));
     }
 }

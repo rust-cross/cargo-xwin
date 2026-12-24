@@ -93,6 +93,7 @@ The Microsoft CRT and Windows SDK can be customized using the following environm
 | `XWIN_ARCH`                  | `--xwin-arch`                  | The architectures to include, defaults to `x86_64,aarch64`, possible values: x86, x86_64, aarch, aarch64           |
 | `XWIN_VARIANT`               | `--xwin-variant`               | The variants to include, defaults to `desktop`, possible values: desktop, onecore, spectre                         |
 | `XWIN_VERSION`               | `--xwin-version`               | The version to retrieve, defaults to 17, can either be a major version of 15, 16, or 17, or a `<major>.<minor>` version |
+| `XWIN_MANIFEST`              | `--xwin-manifest`              | Read the Visual Studio channel manifest from this file instead of downloading the one for `XWIN_VERSION` (clang-cl backend only) |
 | `XWIN_SDK_VERSION`           | `--xwin-sdk-version`           | The SDK version to retrieve, defaults to the latest version                                                        |
 | `XWIN_CRT_VERSION`           | `--xwin-crt-version`           | The CRT version to retrieve, defaults to the latest version                                                        |
 | `XWIN_INCLUDE_ATL`           | `--xwin-include-atl`           | Whether to include the Active Template Library (ATL) in the installation                                           |
@@ -101,6 +102,8 @@ The Microsoft CRT and Windows SDK can be customized using the following environm
 | `XWIN_INCLUDE_DEBUG_LIBS`    | `--xwin-include-debug-libs`    | Whether or not to include debug libs in installation (default false).                                              |
 | `XWIN_INCLUDE_DEBUG_SYMBOLS` | `--xwin-include-debug-symbols` | Whether or not to include debug symbols (PDBs) in installation (default false).                                    |
 | `XWIN_HTTP_RETRIES`          | `--xwin-http-retries`          | Number of times to retry HTTP requests when downloading (default 3).                                               |
+
+`XWIN_MANIFEST` replaces only the channel manifest: the package manifest and the packages it lists are still downloaded. The file is not read when the cache is already filled, so use an empty cache after changing it.
 
 To reuse an existing [windows-msvc-sysroot](https://github.com/trcrsired/windows-msvc-sysroot)
 checkout or extracted release, point to the directory containing `include` and `lib`:
