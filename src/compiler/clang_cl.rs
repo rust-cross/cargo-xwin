@@ -210,6 +210,8 @@ impl<'a> ClangCl<'a> {
 
             match self.setup_msvc_crt(cache_dir.clone(), false) {
                 Ok(()) => return Ok(()),
+                // Reading the `--xwin-manifest` file again gives the same error
+                Err(e) if e.is::<xwin::manifest::ManifestFileError>() => return Err(e),
                 Err(e) => {
                     last_error = Some(e);
                 }
@@ -665,5 +667,53 @@ mod tests {
         let packages = ClangCl::new(&options).load_manifest(&ctx)?;
         assert!(packages.keys().eq(["from-file"]));
         Ok(())
+    }
+
+    #[test]
+    fn setup_retries_network_errors_but_not_manifest_file_errors() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("channel.json");
+        let cache_dir = temp.path().join("xwin");
+        // A retry removes `dl`, so this file is gone after the first one
+        let partial = cache_dir.join("dl/partial");
+        fs::create_dir_all(cache_dir.join("dl"))?;
+        fs::write(&partial, "")?;
+
+        let options = XWinOptions {
+            xwin_manifest: Some(file.clone()),
+            xwin_http_retries: 1,
+            ..Default::default()
+        };
+        let setup = || ClangCl::new(&options).setup_msvc_crt_with_retry(cache_dir.clone());
+
+        for content in [None, Some("not json")] {
+            if let Some(content) = content {
+                fs::write(&file, content)?;
+            }
+            let start_time = Instant::now();
+            let err = setup().unwrap_err();
+            assert!(start_time.elapsed() < Duration::from_secs(1));
+            assert!(partial.exists(), "retried after: {err:#}");
+            assert!(format!("{err:#}").contains(&file.display().to_string()));
+        }
+
+        // Nothing listens on this port, so the package manifest download fails
+        let payload = format!(
+            r#"{{"fileName": "a.vsman", "sha256": "{}", "url": "http://127.0.0.1:9/a.vsman"}}"#,
+            "a".repeat(64)
+        );
+        fs::write(
+            &file,
+            format!(
+                r#"{{"channelItems": [{{"id": "vs", "type": "Manifest", "payloads": [{payload}]}}]}}"#
+            ),
+        )?;
+        let err = setup().unwrap_err();
+        assert!(!partial.exists(), "not retried after: {err:#}");
+
+        // A filled cache is used without reading the file
+        fs::remove_file(&file)?;
+        fs::write(cache_dir.join("DONE"), "x86_64 aarch64")?;
+        setup()
     }
 }

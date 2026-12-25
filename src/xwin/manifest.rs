@@ -62,12 +62,22 @@ pub(crate) fn get_manifest(
         .with_context(|| format!("failed to deserialize manifest from {url}"))
 }
 
+/// Marks errors of [`read_manifest`], which are the same on every try.
+#[derive(Debug)]
+pub(crate) struct ManifestFileError(std::path::PathBuf);
+
+impl std::fmt::Display for ManifestFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "failed to read manifest from {}", self.0.display())
+    }
+}
+
 /// Reads the top-level manifest from a file instead of downloading it.
 pub(crate) fn read_manifest(path: &std::path::Path) -> Result<Manifest, anyhow::Error> {
-    let manifest_bytes = fs::read(path)?;
+    let manifest_error = || ManifestFileError(path.to_path_buf());
+    let manifest_bytes = fs::read(path).with_context(manifest_error)?;
 
-    serde_json::from_slice(&manifest_bytes)
-        .with_context(|| format!("failed to deserialize manifest from {}", path.display()))
+    serde_json::from_slice(&manifest_bytes).with_context(manifest_error)
 }
 
 /// Retrieves the package manifest specified in the input manifest.
