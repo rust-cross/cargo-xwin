@@ -64,6 +64,11 @@ pub struct XWinOptions {
     #[arg(long, env = "XWIN_VERSION", default_value = "17")]
     pub xwin_version: u8,
 
+    /// Read the Visual Studio channel manifest from this file instead of downloading
+    /// the one for `--xwin-version` (clang-cl backend only)
+    #[arg(long, env = "XWIN_MANIFEST")]
+    pub xwin_manifest: Option<PathBuf>,
+
     /// If specified, this is the version of the SDK that the user wishes to use
     /// instead of defaulting to the latest SDK available in the the manifest
     #[arg(long, env = "XWIN_SDK_VERSION")]
@@ -98,6 +103,7 @@ impl Default for XWinOptions {
             xwin_arch: vec![xwin::Arch::X86_64, xwin::Arch::Aarch64],
             xwin_variant: vec![xwin::Variant::Desktop],
             xwin_version: 17,
+            xwin_manifest: None,
             xwin_sdk_version: None,
             xwin_crt_version: None,
             xwin_include_atl: false,
@@ -218,7 +224,30 @@ fn msvc_targets(cmd: &Command) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use clap::CommandFactory as _;
+
     use super::*;
+
+    #[test]
+    fn xwin_manifest_option_and_env() {
+        // `--xwin-version` has a default and an env var, so it must not conflict
+        let args = [
+            "xwin",
+            "--xwin-manifest",
+            "channel.json",
+            "--xwin-version",
+            "18",
+        ];
+        let options = XWinOptions::try_parse_from(args).unwrap();
+        assert_eq!(options.xwin_manifest, Some(PathBuf::from("channel.json")));
+
+        let cmd = XWinOptions::command();
+        let arg = cmd
+            .get_arguments()
+            .find(|arg| arg.get_long() == Some("xwin-manifest"))
+            .unwrap();
+        assert_eq!(arg.get_env(), Some("XWIN_MANIFEST".as_ref()));
+    }
 
     #[test]
     fn test_msvc_targets_from_final_cargo_command() {
